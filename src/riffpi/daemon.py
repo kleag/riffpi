@@ -44,13 +44,10 @@ GUITARIX_RPC_HOST = "127.0.0.1"
 GUITARIX_RPC_PORT = 7777
 gx_rpc = GuitarixRPC(GUITARIX_RPC_HOST, GUITARIX_RPC_PORT)
 
-# PipeWire links between our virtual MIDI port and Guitarix, as (output port, input port).
-PIPEWIRE_LINKS = [
-    # Script -> Guitarix
-    ('Midi-Bridge:RtMidiOut Client:(capture_0) KleagMFX', 'gx_head_amp:midi_in_1'),
-    # Guitarix -> Script
-    ('gx_head_amp:midi_out_1', 'Midi-Bridge:RtMidiIn Client:(playback_0) KleagMFX'),
-]
+# Name of our virtual MIDI port (one output and one input, both with this name).
+MIDI_PORT_NAME = 'KleagMFX'
+GUITARIX_MIDI_IN = 'gx_head_amp:midi_in_1'
+GUITARIX_MIDI_OUT = 'gx_head_amp:midi_out_1'
 # How often pipewire_link_thread() checks these links are still in place (seconds).
 PIPEWIRE_LINK_CHECK_INTERVAL = 2.0
 
@@ -246,11 +243,33 @@ def _existing_pipewire_links():
     return links
 
 
+def _own_pipewire_port(direction):
+    """PipeWire's full name for our virtual MIDI port, or None if it isn't there (yet).
+
+    `direction` is the `pw-link` listing option: '-o' for our output port, '-i' for our input.
+    The name is looked up because PipeWire builds it differently from one version to the next,
+    e.g. for the output port:
+      1.2 (Debian 12): 'Midi-Bridge:RtMidiOut Client:(capture_0) KleagMFX'
+      1.4 (Debian 13): 'Midi-Bridge:RtMidiOut ClientKleagMFX (capture)'
+    """
+    listing = subprocess.run(
+        ['pw-link', direction], capture_output=True, text=True, timeout=5, check=True
+    ).stdout
+    return next((port for port in listing.splitlines() if MIDI_PORT_NAME in port), None)
+
+
 def link_pipewire_ports():
-    """Create whichever of PIPEWIRE_LINKS is missing. Return True if all are in place."""
+    """Create whichever MIDI link to/from Guitarix is missing. Return True if all are in place."""
+    links = [
+        (_own_pipewire_port('-o'), GUITARIX_MIDI_IN),
+        (GUITARIX_MIDI_OUT, _own_pipewire_port('-i')),
+    ]
     existing = _existing_pipewire_links()
     all_linked = True
-    for out_port, in_port in PIPEWIRE_LINKS:
+    for out_port, in_port in links:
+        if out_port is None or in_port is None:
+            all_linked = False
+            continue
         if (out_port, in_port) in existing:
             continue
         result = subprocess.run(
@@ -293,8 +312,8 @@ def run():
     global midi_out, midi_in, buttons, leds, encoders, task_queue, PRESET_ENCODER_INDEX
 
     # --- MIDI SETUP ---
-    midi_out = mido.open_output('KleagMFX', virtual=True)
-    midi_in = mido.open_input('KleagMFX', virtual=True)
+    midi_out = mido.open_output(MIDI_PORT_NAME, virtual=True)
+    midi_in = mido.open_input(MIDI_PORT_NAME, virtual=True)
 
     # --- HARDWARE INITIALIZATION ---
     i2c = busio.I2C(board.SCL, board.SDA)
